@@ -13,6 +13,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,11 +57,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
@@ -91,10 +101,14 @@ class MainActivity : ComponentActivity() {
             )
         }
 
+        // Transparent system bars, so they show the body's background
+        enableEdgeToEdge()
+
         setContent {
             KeepScreenOn()
 
             AudiobookSyncerTheme {
+                // Scaffold keeps the content between the system bars
                 Scaffold(modifier = Modifier.fillMaxSize()) { padding ->
                     Column(modifier = Modifier.padding(padding)) {
                         MainScreen(notificationViewModel)
@@ -173,11 +187,14 @@ fun MainScreen(viewModel: NotificationViewModel) {
     val barVisible = progressBarMode != ProgressBarMode.HIDDEN
 
     Box {
-        // When the bar is hidden, the list extends under its (transparent) tap area
+        // Text fades out at the edges instead of being cut off. When the progress bar is
+        // hidden, the list also extends under its (transparent) tap area.
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(vertical = 15.dp),
-            modifier = Modifier.padding(bottom = if (barVisible) ProgressBarHeight else 0.dp)
+            contentPadding = PaddingValues(vertical = ListEdgeFade),
+            modifier = Modifier
+                .padding(bottom = if (barVisible) ProgressBarHeight else 0.dp)
+                .fadingEdges(ListEdgeFade)
         ) {
             itemsIndexed(syncFragments) { index, item ->
                 FragmentElement(item, index == currentFragmentIndex)
@@ -212,6 +229,34 @@ fun MainScreen(viewModel: NotificationViewModel) {
     }
 }
 
+// Fades content to fully transparent at the top and bottom edges over the given height
+private fun Modifier.fadingEdges(height: Dp) = this
+    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+    .drawWithContent {
+        drawContent()
+
+        val heightPx = height.toPx()
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startY = 0f,
+                endY = heightPx
+            ),
+            size = Size(size.width, heightPx),
+            blendMode = BlendMode.DstIn
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color.Black, Color.Transparent),
+                startY = size.height - heightPx,
+                endY = size.height
+            ),
+            topLeft = Offset(0f, size.height - heightPx),
+            size = Size(size.width, heightPx),
+            blendMode = BlendMode.DstIn
+        )
+    }
+
 enum class ProgressBarMode {
     LINE_AND_PERCENT, LINE_ONLY, HIDDEN;
 
@@ -220,6 +265,7 @@ enum class ProgressBarMode {
 
 private const val PROGRESS_BAR_MODE_KEY = "progress_bar_mode"
 private val ProgressBarHeight = 32.dp
+private val ListEdgeFade = 15.dp
 private val ProgressDotSize = 6.dp
 
 @Composable
