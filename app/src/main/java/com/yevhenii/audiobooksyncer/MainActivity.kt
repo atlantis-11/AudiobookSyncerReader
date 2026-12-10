@@ -1,6 +1,7 @@
 package com.yevhenii.audiobooksyncer
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.session.PlaybackState
@@ -13,6 +14,7 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -21,20 +23,26 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,11 +55,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.edit
 import com.yevhenii.audiobooksyncer.SABPNotificationListener.SeekAmount
 import com.yevhenii.audiobooksyncer.SABPNotificationListener.SeekDirection
 import com.yevhenii.audiobooksyncer.ui.theme.AudiobookSyncerTheme
@@ -144,20 +156,40 @@ fun MainScreen(viewModel: NotificationViewModel) {
         listState.animateScrollAndCentralizeItem(currentFragmentIndex)
     }
 
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
+    var progressBarMode by remember {
+        mutableStateOf(
+            prefs.getString(PROGRESS_BAR_MODE_KEY, null)
+                ?.let { saved -> ProgressBarMode.entries.firstOrNull { it.name == saved } }
+                ?: ProgressBarMode.LINE_AND_PERCENT
+        )
+    }
+
+    val progress = if (syncFragments.size > 1) {
+        currentFragmentIndex.toFloat() / (syncFragments.size - 1)
+    } else 0f
+
+    val barVisible = progressBarMode != ProgressBarMode.HIDDEN
+
     Box {
+        // When the bar is hidden, the list extends under its (transparent) tap area
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(vertical = 15.dp)
+            contentPadding = PaddingValues(vertical = 15.dp),
+            modifier = Modifier.padding(bottom = if (barVisible) ProgressBarHeight else 0.dp)
         ) {
             itemsIndexed(syncFragments) { index, item ->
                 FragmentElement(item, index == currentFragmentIndex)
             }
         }
 
+        // Always above the bar area so it neither moves nor overlaps the tap area
         PlaybackControlButton(
             playbackState = playbackState,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
+                .padding(bottom = ProgressBarHeight)
                 .padding(20.dp)
                 .size(100.dp),
             onSeek = { direction, amount ->
@@ -167,6 +199,100 @@ fun MainScreen(viewModel: NotificationViewModel) {
                 SABPNotificationListener.togglePlayback()
             }
         )
+
+        ProgressBar(
+            modifier = Modifier.align(Alignment.BottomCenter),
+            progress = progress,
+            mode = progressBarMode,
+            onToggle = {
+                progressBarMode = progressBarMode.next()
+                prefs.edit { putString(PROGRESS_BAR_MODE_KEY, progressBarMode.name) }
+            }
+        )
+    }
+}
+
+enum class ProgressBarMode {
+    LINE_AND_PERCENT, LINE_ONLY, HIDDEN;
+
+    fun next() = entries[(ordinal + 1) % entries.size]
+}
+
+private const val PROGRESS_BAR_MODE_KEY = "progress_bar_mode"
+private val ProgressBarHeight = 32.dp
+private val ProgressDotSize = 6.dp
+
+@Composable
+fun ProgressBar(
+    progress: Float,
+    mode: ProgressBarMode,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val visible = mode != ProgressBarMode.HIDDEN
+    val fraction = progress.coerceIn(0f, 1f)
+
+    val color = LocalContentColor.current
+    // Opaque, so the track doesn't show through the moving dot
+    val dotColor = color.copy(alpha = 0.6f).compositeOver(MaterialTheme.colorScheme.background)
+    val dot = Modifier
+        .size(ProgressDotSize)
+        .then(if (visible) Modifier.background(dotColor, CircleShape) else Modifier)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(dot)
+        // The tap area stays when hidden so the bar can be brought back
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(ProgressBarHeight)
+                .progressSemantics(fraction)
+                .clickable(onClickLabel = "Change progress bar display", onClick = onToggle),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (visible) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(color.copy(alpha = 0.2f))
+                )
+                Box(
+                    modifier = Modifier
+                        // Never narrower than the dot, so it stays round near 0%
+                        .widthIn(min = ProgressDotSize)
+                        .fillMaxWidth(fraction)
+                        .height(ProgressDotSize),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(end = ProgressDotSize)
+                            .height(1.dp)
+                            .background(color.copy(alpha = 0.6f))
+                    )
+                    Box(dot)
+                }
+            }
+        }
+        Box(dot)
+        if (mode == ProgressBarMode.LINE_AND_PERCENT) {
+            val textStyle = TextStyle(color = color.copy(alpha = 0.6f), fontSize = 12.sp)
+            // Reserve the width of "100%" so the line doesn't change length as the number grows
+            Box(
+                modifier = Modifier.padding(start = 10.dp),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Text(text = "100%", style = textStyle, modifier = Modifier.alpha(0f))
+                Text(text = "${(fraction * 100).toInt()}%", style = textStyle)
+            }
+        }
     }
 }
 
