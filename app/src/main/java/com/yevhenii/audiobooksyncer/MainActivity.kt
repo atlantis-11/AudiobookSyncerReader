@@ -180,9 +180,7 @@ fun MainScreen(viewModel: NotificationViewModel) {
         )
     }
 
-    val progress = if (syncFragments.size > 1) {
-        currentFragmentIndex.toFloat() / (syncFragments.size - 1)
-    } else 0f
+    val progress = viewModel.progress
 
     val barVisible = progressBarMode != ProgressBarMode.HIDDEN
 

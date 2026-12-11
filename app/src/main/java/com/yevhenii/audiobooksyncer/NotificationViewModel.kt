@@ -6,6 +6,7 @@ import android.os.Environment
 import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,8 @@ class NotificationViewModel : ViewModel() {
         private set
     var playbackState by mutableIntStateOf(PlaybackState.STATE_NONE)
         private set
+    var progress by mutableFloatStateOf(0f)
+        private set
 
     private val repo = NotificationDataRepository
     private val audiobooksDir = "${Environment.getExternalStorageDirectory().absolutePath}/Audiobooks"
@@ -34,6 +37,7 @@ class NotificationViewModel : ViewModel() {
 
     private var currentBook: String? = null
     private var chaptersWithStartPositions: Map<String, Long>? = null
+    private var totalDuration: Long = 0
 
     init {
         viewModelScope.launch {
@@ -53,6 +57,9 @@ class NotificationViewModel : ViewModel() {
 
         syncFragments = null
         currentFragmentIndex = null
+        chaptersWithStartPositions = null
+        totalDuration = 0
+        progress = 0f
 
         currentBook = newBook
         val bookPath = "$audiobooksDir/$newBook"
@@ -86,10 +93,13 @@ class NotificationViewModel : ViewModel() {
             Log.d(TAG, "Loading audio files/chapters...")
 
             // Populate the map keys with either chapter titles (M4B) or file names (Folder)
-            chaptersWithStartPositions = if (isM4b) {
-                getM4bChaptersWithStartPositions(bookPath)
+            if (isM4b) {
+                chaptersWithStartPositions = getM4bChaptersWithStartPositions(bookPath)
+                totalDuration = getM4bDuration(bookPath)
             } else {
-                getAudioFilesWithStartPositions(bookPath)
+                val (startPositions, duration) = getAudioFilesWithStartPositions(bookPath)
+                chaptersWithStartPositions = startPositions
+                totalDuration = duration
             }
 
             Log.d(TAG, "Audio files/chapters loaded")
@@ -101,6 +111,10 @@ class NotificationViewModel : ViewModel() {
 
         val globalPos = chaptersWithStartPositions?.get(newChapter)?.plus(newPos)
         globalPos ?: return
+
+        if (totalDuration > 0) {
+            progress = (globalPos.toFloat() / totalDuration).coerceIn(0f, 1f)
+        }
 
         val currentFragment = currentFragmentIndex?.let { syncFragments?.get(it) }
 
@@ -144,13 +158,29 @@ class NotificationViewModel : ViewModel() {
         return chapterMap
     }
 
-    private fun getAudioFilesWithStartPositions(directoryPath: String): Map<String, Long> {
+    private fun getM4bDuration(filePath: String): Long {
+        val retriever = FFmpegMediaMetadataRetriever()
+
+        return try {
+            retriever.setDataSource(filePath)
+            retriever.extractMetadata(FFmpegMediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to extract M4B duration", e)
+            0
+        } finally {
+            retriever.release()
+        }
+    }
+
+    // Returns file names with their start positions, and the total duration of all files
+    private fun getAudioFilesWithStartPositions(directoryPath: String): Pair<Map<String, Long>, Long> {
         val directory = File(directoryPath)
-        val files = directory.listFiles()?.sortedBy { it.name } ?: return emptyMap()
+        val files = directory.listFiles()?.sortedBy { it.name } ?: return emptyMap<String, Long>() to 0L
 
         var cumulativeDuration: Long = 0
 
-        return files
+        val startPositions = files
             .filter { it.isFile && it.isAudioFile() }
             .associateWith { file ->
                 val startPosition = cumulativeDuration
@@ -158,6 +188,8 @@ class NotificationViewModel : ViewModel() {
                 startPosition
             }
             .mapKeys { it.key.name }
+
+        return startPositions to cumulativeDuration
     }
 
     private fun File.isAudioFile(): Boolean {
