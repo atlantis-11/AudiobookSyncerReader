@@ -1,5 +1,7 @@
 package com.yevhenii.audiobooksyncer
 
+import android.icu.text.Collator
+import android.icu.text.RuleBasedCollator
 import android.media.MediaMetadataRetriever
 import android.media.session.PlaybackState
 import android.os.Environment
@@ -176,7 +178,12 @@ class NotificationViewModel : ViewModel() {
     // Returns file names with their start positions, and the total duration of all files
     private fun getAudioFilesWithStartPositions(directoryPath: String): Pair<Map<String, Long>, Long> {
         val directory = File(directoryPath)
-        val files = directory.listFiles()?.sortedBy { it.name } ?: return emptyMap<String, Long>() to 0L
+        val naturalCollator = (Collator.getInstance() as RuleBasedCollator).apply {
+            numericCollation = true
+        }
+        val files = directory.listFiles()
+            ?.sortedWith(compareBy<File, String>(naturalCollator) { it.name }.thenBy { it.name })
+            ?: return emptyMap<String, Long>() to 0L
 
         var cumulativeDuration: Long = 0
 
